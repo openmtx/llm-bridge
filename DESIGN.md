@@ -1,4 +1,4 @@
-# Design: Qwen3 OpenAI-Proxy
+# Design: llm-bridge
 
 ## Overview
 

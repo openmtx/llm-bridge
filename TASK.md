@@ -1,4 +1,4 @@
-# Task: Qwen3 OpenAI-Proxy Implementation
+# Task: llm-bridge Implementation
 
 ## Problem Statement
 

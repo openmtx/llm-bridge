@@ -1,4 +1,4 @@
-# Llama.cpp OpenAI-Compatible Proxy
+# llm-bridge
 
 A proxy server that translates Qwen3's non-standard tool-calling format into OpenAI-compatible responses.
 
@@ -14,7 +14,7 @@ A proxy server that translates Qwen3's non-standard tool-calling format into Ope
 #### With Docker Compose
 
 ```bash
-cd /home/kzhao/Docker/docker-llamacpp-cuda
+cd /path/to/llm-bridge
 docker-compose up -d
 ```
 
@@ -23,7 +23,7 @@ The proxy will be available at `http://localhost:8000`.
 #### Locally
 
 ```bash
-cd proxy
+cd llm-bridge
 ./scripts/setup_venv.sh
 . .venv/bin/activate
 python main.py
