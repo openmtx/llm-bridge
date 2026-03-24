@@ -1,0 +1,28 @@
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: local/llamacpp-proxy:latest
+    ports:
+      - "8000:8000"
+    # Load environment variables from .env in this directory (copy from .env.example)
+    env_file:
+      - .env
+    environment:
+      - TARGET_HOST=server:8080
+      - TARGET_MODEL=qwen3.5-9b
+      - PROXY_PORT=8000
+    # Example: mount a file containing API keys (one per line) and point PROXY_API_FILE at it
+    # volumes:
+    #   - ./proxy_api_keys.txt:/run/secrets/proxy_api_keys.txt:ro
+    # environment (alternative to PROXY_API_KEY):
+    #   - PROXY_API_FILE=/run/secrets/proxy_api_keys.txt
+    networks:
+      - default
+    restart: unless-stopped
+
+networks:
+  default:
+    name: llamacpp-network
+    external: true
