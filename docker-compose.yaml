@@ -13,6 +13,10 @@ services:
       - TARGET_HOST=server:8080
       - TARGET_MODEL=qwen3.5-9b
       - PROXY_PORT=8000
+      - LOG_ENABLED=true
+      - LOG_DB_PATH=/app/logs/conversations.db
+    volumes:
+      - ./logs:/app/logs
     # Example: mount a file containing API keys (one per line) and point PROXY_API_FILE at it
     # volumes:
     #   - ./proxy_api_keys.txt:/run/secrets/proxy_api_keys.txt:ro

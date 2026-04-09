@@ -17,7 +17,8 @@ BASE_URL = f"http://{TARGET_HOST}"
 
 def get_client():
     """Get an async HTTP client for testing."""
-    return httpx.AsyncClient(timeout=60.0)
+    # Increase timeout for streaming tests against real models
+    return httpx.AsyncClient(timeout=180.0)
 
 
 @pytest.mark.asyncio
@@ -34,7 +35,15 @@ class TestQwen3Live:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.get(f"{BASE_URL}/v1/models")
                     if resp.status_code == 200:
-                        return True
+                        # Ensure the expected qwen model is present; if not, tests
+                        # that require a qwen3 model should be skipped.
+                        j = resp.json()
+                        data = j.get("data") or []
+                        for m in data:
+                            mid = m.get("id", "").lower()
+                            if "qwen" in mid:
+                                return True
+                        return False
             except Exception:
                 pass
             return False
@@ -48,10 +57,8 @@ class TestQwen3Live:
 
         payload = {
             "model": "qwen3.5-35b-a3b",
-            "messages": [
-                {"role": "user", "content": "Say hello in one word."}
-            ],
-            "stream": False
+            "messages": [{"role": "user", "content": "Say hello in one word."}],
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -70,7 +77,9 @@ class TestQwen3Live:
 
             # Should not contain XML markers
             assert "qrt" not in content, f"Found XML marker in content: {content}"
-            assert "<think>" not in content, f"Found thinking marker in content: {content}"
+            assert "<think>" not in content, (
+                f"Found thinking marker in content: {content}"
+            )
 
     async def test_chat_with_tools_expected(self):
         """Test that model generates tool calls when prompted."""
@@ -80,8 +89,11 @@ class TestQwen3Live:
         payload = {
             "model": "qwen3.5-35b-a3b",
             "messages": [
-                {"role": "system", "content": "You must use tools to answer questions about weather or time."},
-                {"role": "user", "content": "What is the weather in Paris?"}
+                {
+                    "role": "system",
+                    "content": "You must use tools to answer questions about weather or time.",
+                },
+                {"role": "user", "content": "What is the weather in Paris?"},
             ],
             "tools": [
                 {
@@ -92,14 +104,17 @@ class TestQwen3Live:
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "location": {"type": "string", "description": "City name"}
+                                "location": {
+                                    "type": "string",
+                                    "description": "City name",
+                                }
                             },
-                            "required": ["location"]
-                        }
-                    }
+                            "required": ["location"],
+                        },
+                    },
                 }
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -131,11 +146,13 @@ class TestQwen3Live:
             "messages": [
                 {"role": "user", "content": "Count to 3 in one word per chunk."}
             ],
-            "stream": True
+            "stream": True,
         }
 
         async with get_client() as client:
-            async with client.stream("POST", f"{BASE_URL}/v1/chat/completions", json=payload) as resp:
+            async with client.stream(
+                "POST", f"{BASE_URL}/v1/chat/completions", json=payload
+            ) as resp:
                 assert resp.status_code == 200
 
                 chunks = []
@@ -169,9 +186,12 @@ class TestQwen3Live:
         payload = {
             "model": "qwen3.5-35b-a3b",
             "messages": [
-                {"role": "user", "content": "Calculate 123 * 456 and explain your steps."}
+                {
+                    "role": "user",
+                    "content": "Calculate 123 * 456 and explain your steps.",
+                }
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -199,7 +219,7 @@ class TestQwen3Live:
             "model": "qwen3.5-35b-a3b",
             "messages": [
                 {"role": "system", "content": "Use tools to answer questions."},
-                {"role": "user", "content": "Get the weather in Tokyo."}
+                {"role": "user", "content": "Get the weather in Tokyo."},
             ],
             "tools": [
                 {
@@ -210,12 +230,12 @@ class TestQwen3Live:
                         "parameters": {
                             "type": "object",
                             "properties": {"location": {"type": "string"}},
-                            "required": ["location"]
-                        }
-                    }
+                            "required": ["location"],
+                        },
+                    },
                 }
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -253,19 +273,25 @@ class TestQwen3Live:
                     "function": {
                         "name": "get_weather",
                         "description": "Get weather for a location",
-                        "parameters": {"type": "object", "properties": {"location": {"type": "string"}}}
-                    }
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"location": {"type": "string"}},
+                        },
+                    },
                 },
                 {
                     "type": "function",
                     "function": {
                         "name": "get_time",
                         "description": "Get current time for a timezone",
-                        "parameters": {"type": "object", "properties": {"timezone": {"type": "string"}}}
-                    }
-                }
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"timezone": {"type": "string"}},
+                        },
+                    },
+                },
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -295,10 +321,8 @@ class TestQwen3Live:
 
         payload = {
             "model": "qwen3.5-35b-a3b",
-            "messages": [
-                {"role": "user", "content": "Yes."}
-            ],
-            "stream": False
+            "messages": [{"role": "user", "content": "Yes."}],
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -319,9 +343,12 @@ class TestQwen3Live:
         payload = {
             "model": "qwen3.5-35b-a3b",
             "messages": [
-                {"role": "user", "content": "What is the weather in London? Use a tool."}
+                {
+                    "role": "user",
+                    "content": "What is the weather in London? Use a tool.",
+                }
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -354,7 +381,7 @@ class TestQwen3Live:
             "messages": [
                 {"role": "user", "content": "Calculate 15+27 using a calculator tool."}
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -397,16 +424,21 @@ class TestQwen3Live:
             {
                 "name": "simple_tool",
                 "prompt": "Get weather in Berlin. Use get_weather tool.",
-                "tools": [{
-                    "type": "function",
-                    "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}}}
-                }]
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "description": "Get weather",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"location": {"type": "string"}},
+                            },
+                        },
+                    }
+                ],
             },
-            {
-                "name": "no_tool",
-                "prompt": "What color is the sky?",
-                "tools": []
-            }
+            {"name": "no_tool", "prompt": "What color is the sky?", "tools": []},
         ]
 
         for tc in test_cases:
@@ -414,11 +446,13 @@ class TestQwen3Live:
                 "model": "qwen3.5-35b-a3b",
                 "messages": [{"role": "user", "content": tc["prompt"]}],
                 "tools": tc["tools"],
-                "stream": False
+                "stream": False,
             }
 
             async with get_client() as client:
-                resp = await client.post(f"{BASE_URL}/v1/chat/completions", json=payload)
+                resp = await client.post(
+                    f"{BASE_URL}/v1/chat/completions", json=payload
+                )
                 assert resp.status_code == 200
                 result = resp.json()
 
@@ -448,19 +482,26 @@ class TestQwen3Live:
             "messages": [
                 {"role": "user", "content": "Get weather in Madrid. Use tool."}
             ],
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "get_weather",
-                    "description": "Get weather",
-                    "parameters": {"type": "object", "properties": {"location": {"type": "string"}}}
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "description": "Get weather",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"location": {"type": "string"}},
+                        },
+                    },
                 }
-            }],
-            "stream": True
+            ],
+            "stream": True,
         }
 
         async with get_client() as client:
-            async with client.stream("POST", f"{BASE_URL}/v1/chat/completions", json=payload) as resp:
+            async with client.stream(
+                "POST", f"{BASE_URL}/v1/chat/completions", json=payload
+            ) as resp:
                 assert resp.status_code == 200
 
                 all_content = ""
@@ -505,7 +546,7 @@ class TestQwen3Live:
             "messages": [
                 {"role": "user", "content": "Solve: 2x + 5 = 15. Show steps."}
             ],
-            "stream": False
+            "stream": False,
         }
 
         async with get_client() as client:
@@ -520,6 +561,7 @@ class TestQwen3Live:
 
             # Check for thinking blocks
             import re
+
             think_pattern = r"<think>(.*?)</think>"
             think_matches = re.findall(think_pattern, content, re.DOTALL)
 

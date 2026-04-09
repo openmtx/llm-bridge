@@ -10,10 +10,18 @@ from streaming import stream_and_transform
 
 logger = logging.getLogger(__name__)
 
+# Regex helpers copied from qwen3-reference to support proxy-style XML parsing
+# Matches: <tool_call><function=name>... </function></tool_call>
+XML_TOOL_RE = re.compile(
+    r"<tool_call>\s*<function=(\w+)>(.*?)</function>\s*</tool_call>", re.DOTALL
+)
+PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
+
 
 @dataclass
 class ModelInfo:
     """Information about a model's capabilities."""
+
     name: str
     supports_reasoning_content: bool = True  # Can store reasoning in separate field
     xml_format: str = "auto"  # auto, qwen3_call, proxy
@@ -69,21 +77,17 @@ class Qwen3Adapter(ModelAdapter):
 
     name = "qwen3"
     model_info = ModelInfo(
-        name="qwen3",
-        supports_reasoning_content=True,
-        xml_format="qwen3_call"
+        name="qwen3", supports_reasoning_content=True, xml_format="qwen3_call"
     )
 
     # Pattern for Qwen3's XML tool call format
     TOOL_CALL_PATTERN = re.compile(
-        r'<call:(?P<name>.*?)>(?P<args_xml>.*?)</call:\1>',
-        re.DOTALL
+        r"<call:(?P<name>.*?)>(?P<args_xml>.*?)</call:\1>", re.DOTALL
     )
     PARAM_PATTERN = re.compile(
-        r'<parameter:(?P<key>.*?)>(?P<val>.*?)</parameter:\1>',
-        re.DOTALL
+        r"<parameter:(?P<key>.*?)>(?P<val>.*?)</parameter:\1>", re.DOTALL
     )
-    THINK_PATTERN = re.compile(r'<think>(.*?)</think>', re.DOTALL)
+    THINK_PATTERN = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
     def _extract_tool_calls(self, content: str) -> list[dict]:
         """Extract tool calls from content using Qwen3's <call:...> format."""
@@ -98,14 +102,13 @@ class Qwen3Adapter(ModelAdapter):
                 for arg in self.PARAM_PATTERN.finditer(args_xml, re.DOTALL)
             }
 
-            tool_calls.append({
-                "id": f"call_{len(tool_calls)}_{fn_name}",
-                "type": "function",
-                "function": {
-                    "name": fn_name,
-                    "arguments": json.dumps(args_dict)
+            tool_calls.append(
+                {
+                    "id": f"call_{len(tool_calls)}_{fn_name}",
+                    "type": "function",
+                    "function": {"name": fn_name, "arguments": json.dumps(args_dict)},
                 }
-            })
+            )
 
         return tool_calls
 
@@ -125,8 +128,7 @@ class Qwen3Adapter(ModelAdapter):
         for match in reversed(matches):
             reasoning_parts.insert(0, match.group(1).strip())
             working_content = (
-                working_content[:match.start()] +
-                working_content[match.end():]
+                working_content[: match.start()] + working_content[match.end() :]
             )
 
         reasoning = "\n\n".join(reasoning_parts) if reasoning_parts else None
@@ -187,7 +189,7 @@ class Qwen3Adapter(ModelAdapter):
         headers: dict | None = None,
     ) -> AsyncGenerator[str, None]:
         """Stream and transform for Qwen3 models.
-        
+
         Handles two cases:
         1. Models that stream with separate content and reasoning_content fields (newer format)
         2. Models that embed thinking/tool markers in content (older XML format)
@@ -214,23 +216,30 @@ class Qwen3Adapter(ModelAdapter):
                         if parser.tool_calls:
                             payload = {
                                 "choices": [
-                                    {"delta": {"tool_calls": parser.tool_calls, "content": ""}}
+                                    {
+                                        "delta": {
+                                            "tool_calls": parser.tool_calls,
+                                            "content": "",
+                                        }
+                                    }
                                 ]
                             }
                             yield f"data: {json.dumps(payload)}\n"
                         if parser.reasoning:
                             payload = {
                                 "choices": [
-                                    {"delta": {"reasoning_content": parser.reasoning, "content": ""}}
+                                    {
+                                        "delta": {
+                                            "reasoning_content": parser.reasoning,
+                                            "content": "",
+                                        }
+                                    }
                                 ]
                             }
                             yield f"data: {json.dumps(payload)}\n"
                     else:
                         # Model used separate fields - pass through [DONE] unchanged
                         pass
-                    
-                    yield "data: [DONE]\n"
-                    return
 
                 try:
                     chunk = json.loads(body)
@@ -243,12 +252,12 @@ class Qwen3Adapter(ModelAdapter):
                     yield line + "\n"
                     continue
                 delta = choices[0].get("delta", {})
-                
+
                 # Check if this is a reasoning-only chunk (separate field format)
                 if "reasoning_content" in delta and "content" not in delta:
                     yield line + "\n"
                     continue
-                
+
                 raw_content = delta.get("content", "")
                 if not raw_content:
                     yield line + "\n"
@@ -274,12 +283,21 @@ class Qwen3Adapter(ModelAdapter):
                     yield f"data: {json.dumps(payload)}\n"
                 if parser.tool_calls:
                     payload = {
-                        "choices": [{"delta": {"tool_calls": parser.tool_calls, "content": ""}}]
+                        "choices": [
+                            {"delta": {"tool_calls": parser.tool_calls, "content": ""}}
+                        ]
                     }
                     yield f"data: {json.dumps(payload)}\n"
                 if parser.reasoning:
                     payload = {
-                        "choices": [{"delta": {"reasoning_content": parser.reasoning, "content": ""}}]
+                        "choices": [
+                            {
+                                "delta": {
+                                    "reasoning_content": parser.reasoning,
+                                    "content": "",
+                                }
+                            }
+                        ]
                     }
                     yield f"data: {json.dumps(payload)}\n"
 
@@ -333,7 +351,7 @@ class Qwen3StreamingParser:
                     # Extract reasoning content
                     thought = self.buffer[:i]
                     self.reasoning += thought + "\n"
-                    self.buffer = self.buffer[i + 3:]  # Skip past "</think>"
+                    self.buffer = self.buffer[i + 3 :]  # Skip past "</think>"
                     self.state = "TEXT"
                     i = 0
                     consumed = True
@@ -347,19 +365,23 @@ class Qwen3StreamingParser:
                     args_xml = self.buffer[:i]
                     params = {
                         m.group(1): m.group(2)
-                        for m in re.finditer(r"<parameter:([^>]+)>(.*?)</parameter:\1>", args_xml)
+                        for m in re.finditer(
+                            r"<parameter:([^>]+)>(.*?)</parameter:\1>", args_xml
+                        )
                     }
 
-                    self.tool_calls.append({
-                        "id": f"call_{len(self.tool_calls)}_{self.current_call_name}",
-                        "type": "function",
-                        "function": {
-                            "name": self.current_call_name,
-                            "arguments": json.dumps(params)
+                    self.tool_calls.append(
+                        {
+                            "id": f"call_{len(self.tool_calls)}_{self.current_call_name}",
+                            "type": "function",
+                            "function": {
+                                "name": self.current_call_name,
+                                "arguments": json.dumps(params),
+                            },
                         }
-                    })
+                    )
 
-                    self.buffer = self.buffer[i + len(end_tag):]
+                    self.buffer = self.buffer[i + len(end_tag) :]
                     self.state = "TEXT"
                     self.current_call_name = None
                     i = 0
@@ -385,6 +407,214 @@ class Qwen3StreamingParser:
         # Strip any stray thinking markers
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)
         return content.strip()
+
+
+async def process_content_qwen(xml_content: str, state: dict):
+    """Parse content chunk for Qwen-style XML and extract tool_calls.
+
+    Returns (cleaned_content, tool_calls)
+    This is a small, async-compatible wrapper to reuse the parsing logic in
+    streaming and non-streaming adapters.
+    """
+    if not xml_content:
+        return "", []
+
+    # If we were in a thinking block and a tool call starts in this chunk,
+    # close the thinking block so tool XML stands alone.
+    if state.get("is_thinking") and (
+        "<tool_call>" in xml_content
+        or "<function" in xml_content
+        or "<call:" in xml_content
+    ):
+        if "<tool_call>" in xml_content:
+            xml_content = xml_content.replace("<tool_call>", "</think>\n<tool_call>")
+        elif "<call:" in xml_content:
+            xml_content = xml_content.replace("<call:", "</think>\n<call:")
+        else:
+            xml_content = xml_content.replace("<function", "</think>\n<function")
+        state["is_thinking"] = False
+
+    # Update thinking state for subsequent chunks
+    if "<think>" in xml_content and "</think>" not in xml_content:
+        state["is_thinking"] = True
+    if "</think>" in xml_content:
+        state["is_thinking"] = False
+
+    tool_calls: list[dict] = []
+
+    # proxy-style tool_call: <tool_call><function=name>...</function></tool_call>
+    for m in XML_TOOL_RE.finditer(xml_content):
+        func_name, params_raw = m.groups()
+        args = {
+            pm.group(1): pm.group(2).strip() for pm in PARAM_RE.finditer(params_raw)
+        }
+        tool_calls.append(
+            {
+                "id": "qwen_fix",
+                "type": "function",
+                "function": {"name": func_name, "arguments": json.dumps(args)},
+            }
+        )
+
+    # If none found, attempt qwen <call:fn> format
+    if not tool_calls:
+        call_pattern = re.compile(r"<call:([\w-]+)>(.*?)</call:\1>", re.DOTALL)
+        param_pattern = re.compile(
+            r"<parameter:([\w-]+)>(.*?)</parameter:?[\w-]*>", re.DOTALL
+        )
+        for cm in call_pattern.finditer(xml_content):
+            func_name, inner = cm.groups()
+            args = {
+                pm.group(1): pm.group(2).strip() for pm in param_pattern.finditer(inner)
+            }
+            tool_calls.append(
+                {
+                    "id": "qwen_fix",
+                    "type": "function",
+                    "function": {"name": func_name, "arguments": json.dumps(args)},
+                }
+            )
+
+    # Remove any matched XML blocks from content so downstream consumers don't see raw XML
+    if tool_calls:
+        xml_content = XML_TOOL_RE.sub("", xml_content)
+        xml_content = re.sub(
+            r"<call:[^>]+>.*?</call:[^>]+>", "", xml_content, flags=re.DOTALL
+        )
+
+    return xml_content.strip(), tool_calls
+
+
+class Gemma4Parser:
+    """Parser for Gemma4 tool_call format: <|tool_call> ... <|tool_call|>
+
+    Designed to handle streaming inputs (partial chunks). It buffers data
+    until a full tool_call block is present, extracts any surrounding text as
+    outputs, and accumulates parsed tool_calls.
+    """
+
+    def __init__(self):
+        self.buffer = ""
+        self.tool_calls: list[dict] = []
+
+    def _generate_tool_call_id(self) -> str:
+        return f"call_{__import__('uuid').uuid4().hex[:8]}"
+
+    def feed(self, chunk: str) -> list[str]:
+        """Feed a chunk of text. Returns a list of text segments found between tool calls."""
+        outputs: list[str] = []
+        self.buffer += chunk
+
+        # Find complete tool_call blocks. Start marker is '<|tool_call>' and
+        # end marker is '<tool_call|>' per observed Gemma output.
+        pattern = re.compile(r"<\|tool_call\>(.*?)<tool_call\|>", re.DOTALL)
+        last_end = 0
+        matches = list(pattern.finditer(self.buffer))
+        if not matches:
+            # No complete blocks yet. If the buffer contains the start marker but
+            # not the end marker, treat as an incomplete tool_call and buffer it.
+            if "<|tool_call>" in self.buffer and "<tool_call|>" not in self.buffer:
+                return outputs
+            # Otherwise this is just plain text with no tool calls; emit it as output
+            # and clear the buffer.
+            seg_clean = re.sub(r"<think>.*?</think>", "", self.buffer, flags=re.DOTALL)
+            if seg_clean:
+                outputs.append(seg_clean)
+            self.buffer = ""
+            return outputs
+
+        for m in matches:
+            start, end = m.span()
+            # preceding text
+            if start > last_end:
+                seg = self.buffer[last_end:start]
+                # Strip think blocks from the segment's ends
+                seg_clean = re.sub(r"<think>.*?</think>", "", seg, flags=re.DOTALL)
+                if seg_clean:
+                    outputs.append(seg_clean)
+
+            inner = m.group(1)
+            # parse <tool name="..."> ... </tool>
+            tmatch = re.search(
+                r"<tool\s+name=\"([^\"]+)\"[^>]*>(.*?)</tool>", inner, re.DOTALL
+            )
+            if tmatch:
+                name = tmatch.group(1)
+                body = tmatch.group(2)
+                params = {}
+                for pm in re.finditer(
+                    r"<param\s+name=\"([^\"]+)\"[^>]*>(.*?)</param>", body, re.DOTALL
+                ):
+                    val = pm.group(2)
+                    # Remove gemma escaping markers like <|"|>
+                    val = val.replace('<|"|>', "")
+                    val = val.replace('<|"|>', "")
+                    params[pm.group(1)] = val
+
+                self.tool_calls.append(
+                    {
+                        "id": self._generate_tool_call_id(),
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": __import__("json").dumps(params),
+                        },
+                    }
+                )
+
+            last_end = end
+
+        # trailing text after last match
+        trailing = self.buffer[last_end:]
+        if trailing:
+            # include trailing as output segment
+            trailing_clean = re.sub(
+                r"<think>.*?</think>", "", trailing, flags=re.DOTALL
+            )
+            if trailing_clean:
+                outputs.append(trailing_clean)
+
+        # remove processed part from buffer
+        self.buffer = trailing
+        return outputs
+
+    def flush_text(self) -> str:
+        out = self.buffer
+        self.buffer = ""
+        # strip think blocks
+        out = re.sub(r"<think>.*?</think>", "", out, flags=re.DOTALL)
+        return out.strip()
+
+
+class GemmaAdapter(ModelAdapter):
+    name = "gemma"
+    model_info = ModelInfo(
+        name="gemma", supports_reasoning_content=True, xml_format="proxy"
+    )
+
+    async def transform_response(self, response: dict) -> dict:
+        if "choices" not in response or not response["choices"]:
+            return response
+
+        choice = response["choices"][0]
+        msg = choice.get("message", {})
+        raw_content = msg.get("content", "")
+
+        if not raw_content:
+            return response
+
+        parser = Gemma4Parser()
+        outputs = parser.feed(raw_content)
+        flushed = parser.flush_text()
+
+        # prefer flushed (cleaned) content if present, otherwise join outputs
+        cleaned = flushed if flushed else ("".join(outputs) if outputs else "")
+        msg["content"] = cleaned if cleaned else None
+
+        if parser.tool_calls:
+            msg["tool_calls"] = parser.tool_calls
+
+        return response
 
 
 # Registry for adapters
@@ -429,3 +659,7 @@ _ADAPTER_REGISTRY["default"] = _DEFAULT_ADAPTER
 if "qwen3" not in _ADAPTER_REGISTRY:
     QWEN3_ADAPTER = Qwen3Adapter()
     _ADAPTER_REGISTRY["qwen3"] = QWEN3_ADAPTER
+
+# Register Gemma adapter
+if "gemma" not in _ADAPTER_REGISTRY:
+    _ADAPTER_REGISTRY["gemma"] = GemmaAdapter()

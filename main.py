@@ -11,6 +11,7 @@ import os
 import uvicorn
 import asyncio
 import signal
+import uuid
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -21,6 +22,13 @@ from streaming import stream_and_transform
 from models import get_adapter_for_model
 import time
 import typing
+
+import history
+
+LOG_ENABLED = os.getenv("LOG_ENABLED", "false").lower() == "true"
+
+if LOG_ENABLED:
+    history.init_db()
 
 # model detection cache
 _MODEL_CACHE: dict[str, tuple[str, float]] = {}
@@ -98,6 +106,7 @@ app = FastAPI()
 async def health_check():
     """Health check endpoint (no authentication required)."""
     return {"status": "healthy", "proxy_version": "1.0.0"}
+
 
 TARGET_HOST = os.getenv("TARGET_HOST", "server:8080")
 PROXY_PORT = int(os.getenv("PROXY_PORT", "8000"))
@@ -177,6 +186,10 @@ app.add_middleware(APIKeyMiddleware)
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    # Generate request ID for tracking
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    start_time = time.time()
+
     # Validate API key
     auth_value = request.headers.get("authorization")
     require_api_key(auth_value)
@@ -189,33 +202,130 @@ async def chat_completions(request: Request):
     if auth_value:
         forwarded_headers = {"authorization": auth_value}
 
+    # Log incoming request if enabled
+    if LOG_ENABLED:
+        history.log_request(request_id, payload, dict(request.headers), stream)
+
+        # Log tool_calls from messages
+        messages = payload.get("messages", [])
+        for idx, msg in enumerate(messages):
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                history.log_request_tool_calls(request_id, [msg], idx)
+
     client = get_http_client()
-    # detect model and pick adapter
+
+    # Track model detection
+    detect_start = time.time()
     model = await detect_model(payload, forwarded_headers, client)
+    detect_time = (time.time() - detect_start) * 1000
+
     adapter = get_adapter_for_model(model)
+
+    # Log model detection
+    if LOG_ENABLED:
+        detection_method = (
+            "payload"
+            if payload.get("model")
+            else (
+                "header"
+                if forwarded_headers and headers.get("x-model")
+                else "cache/upstream"
+            )
+        )
+        history.log_model_detection(request_id, model, adapter.name, detection_method)
 
     if stream:
         # use adapter's streaming implementation
         async def streamer():
-            async for chunk in adapter.stream_and_transform(
-                client,
-                f"{BASE_URL}/v1/chat/completions",
-                payload,
-                headers=forwarded_headers,
-            ):
-                yield chunk
+            chunk_idx = 0
+            try:
+                async for chunk in adapter.stream_and_transform(
+                    client,
+                    f"{BASE_URL}/v1/chat/completions",
+                    payload,
+                    headers=forwarded_headers,
+                ):
+                    # Parse the chunk to extract delta for logging
+                    transformed_delta = _parse_sse_delta(chunk)
+                    if transformed_delta and LOG_ENABLED:
+                        raw_delta = _extract_raw_delta(chunk)
+                        history.log_streaming_chunk(
+                            request_id, chunk_idx, raw_delta, transformed_delta
+                        )
+
+                        # Log key events
+                        if "tool_calls" in transformed_delta:
+                            history.log_streaming_event(
+                                request_id,
+                                "tool_call_detected",
+                                {"chunk_index": chunk_idx},
+                                chunk_idx,
+                            )
+                        if "reasoning_content" in transformed_delta:
+                            history.log_streaming_event(
+                                request_id,
+                                "reasoning_detected",
+                                {"chunk_index": chunk_idx},
+                                chunk_idx,
+                            )
+
+                    yield chunk
+                    chunk_idx += 1
+
+                # Mark request as completed
+                if LOG_ENABLED:
+                    duration_ms = (time.time() - start_time) * 1000
+                    history.log_completion(request_id, duration_ms, "completed")
+
+            except Exception as e:
+                if LOG_ENABLED:
+                    history.log_error(request_id, str(e), "streaming_error")
+                raise
 
         return StreamingResponse(streamer(), media_type="text/event-stream")
-    resp = await client.post(
-        f"{BASE_URL}/v1/chat/completions", json=payload, headers=forwarded_headers
-    )
-    raw = resp.json()
-    transformed = await adapter.transform_response(raw)
-    return Response(
-        content=json.dumps(transformed),
-        media_type="application/json",
-        status_code=resp.status_code,
-    )
+
+    try:
+        resp = await client.post(
+            f"{BASE_URL}/v1/chat/completions", json=payload, headers=forwarded_headers
+        )
+        raw = resp.json()
+
+        transform_start = time.time()
+        transformed = await adapter.transform_response(raw)
+        transform_time = (time.time() - transform_start) * 1000
+
+        # Log response if enabled
+        if LOG_ENABLED:
+            history.log_response(request_id, transformed, stream, transform_time)
+
+        return Response(
+            content=json.dumps(transformed),
+            media_type="application/json",
+            status_code=resp.status_code,
+        )
+    except Exception as e:
+        if LOG_ENABLED:
+            history.log_error(request_id, str(e), "request_error")
+        raise
+
+
+def _parse_sse_delta(chunk: str) -> dict:
+    """Extract delta from SSE chunk."""
+    if not chunk.startswith("data: "):
+        return {}
+    data = chunk[6:].strip()
+    if data == "[DONE]" or not data:
+        return {}
+    try:
+        parsed = json.loads(data)
+        return parsed.get("choices", [{}])[0].get("delta", {})
+    except:
+        return {}
+
+
+def _extract_raw_delta(chunk: str) -> dict:
+    """Extract raw delta from original SSE chunk (for debugging)."""
+    return {"raw_chunk": chunk[:500]}
 
 
 @app.get("/v1/models")
@@ -233,10 +343,7 @@ async def list_models(request: Request):
         pass
 
     # Fallback: return empty list if upstream is unavailable
-    return {
-        "object": "list",
-        "data": []
-    }
+    return {"object": "list", "data": []}
 
 
 @app.post("/v1/completions")
